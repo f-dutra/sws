@@ -121,6 +121,7 @@ draw(void)
 	drw_set_scheme(drw, scheme[SchemeNorm]);
 	drw_set_font(drw, fnt);
 	drw_rect(drw, 0, 0, winw, winh, radius, 1, 0);
+	drw_rect(drw, 0, 0, winw, winh, radius, 0, 1);
 	for (i = 0; i < nclients; i++) {
 		if (i == sel) {
 			drw_set_scheme(drw, scheme[SchemeSel]);

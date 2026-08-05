@@ -1,9 +1,9 @@
 static int iconsize = 72;
 static int padding = 12;
-static int gappx = 16;
+static int gappx = 12;
 static char fontname[] = "monospace";
 static double fontsize = 12.00;
-static int radius = 29;
+static int radius = 27;
 static int itemradius = 15;
 
 #define GRAY		"#999999"
