@@ -15,48 +15,53 @@
 #include "drw.h"
 #include "util.h"
 
-/* macros */
-#define INTERSECT(x,y,w,h,r)  (MAX(0, MIN((x)+(w),(r).x_org+(r).width)  - MAX((x),(r).x_org)) \
-                             && MAX(0, MIN((y)+(h),(r).y_org+(r).height) - MAX((y),(r).y_org)))
-
-enum { SchemeNorm, SchemeSel, SchemeVis, SchemeLast };
+enum { SchemeNorm, SchemeSel, SchemeLast };
 enum { NetActiveWindow, NetClientList, NetClientListStacking,
 	  NetCurrentDesktop, NetWMDesktop, NetWMName, NetWMIcon,
 	  NetWMState, NetLast };
 
 typedef struct {
 	int mon;
-	int ws;
+	int x;
 	char name[256];
 	Window win;
 	Icon *icon;
 } Client;
 
+static void activate(void);
+static void buttonpress(XEvent *e);
+static void drawbackground(void);
+static void drawforeground(void);
 static unsigned long *getprop(Window w, Atom prop, Atom type, unsigned long *nitems);
 static long getdesktop(Window w);
-static int gettextprop(Window w, Atom atom, char *text, unsigned int size);
+static int  gettextprop(Window w, Atom atom, char *text, unsigned int size);
+static int  keymatches(KeySym ks, KeySym *list, size_t n);
+static void keypress(XEvent *e);
 static void run(void);
 static void setclientname(Client *c);
 static void setclienticon(Client *c);
 static void setup(void);
+static void setupmonitor(void);
 static void setupclients(void);
 static void setupwindow(void);
+static int  xytoindex(int x, int y);
 
 static Display *dpy;
 static int screen, sw, sh;
 static Window root;
 static Window swswin;
-static Surf *srf;
+static Surf *bgsrf, *fgsrf;
 static Fnt *fnt;
 
 static Client *clients;
 static int nclients;
 static int sel;
-
 static long currentdesktop;
 
 static int winx, winy, winw, winh;
 static int itemw, itemh;
+static int mx = 0, my = 0, mw, mh;
+
 static int showall;
 static int running = 1;
 static Colormap cmap;
@@ -96,47 +101,84 @@ activate(void)
 	XSendEvent(dpy, root, False,
 			SubstructureNotifyMask | SubstructureRedirectMask, &ev);
 
-	/*XMapRaised(dpy, c->win);
-	XSetInputFocus(dpy, c->win, RevertToPointerRoot, CurrentTime);*/
 	XFlush(dpy);
+}
+
+void
+buttonpress(XEvent *e)
+{
+	int idx;
+	XButtonPressedEvent *ev = &e->xbutton;
+
+	if (ev->window != swswin) {
+		running = 0;
+		return;
+	}
+
+	if (ev->button == Button1){
+		if((idx = xytoindex(ev->x, ev->y)) < 0)
+			return;
+		sel = idx;
+		activate();
+		running = 0;
+	}
 }
 
 void
 cleanup(void)
 {
 	XUngrabKey(dpy, AnyKey, AnyModifier, root);
-	drw_surf_destroy(srf);
+	drw_surf_destroy(bgsrf);
+	drw_surf_destroy(fgsrf);
 	free(clients);
 	clients = NULL;
 	XDestroyWindow(dpy, swswin);
 }
 
 void
-draw(void)
+drawbackground(void)
 {
-	int i, tx, x = gappx;
-	Drw *drw = drw_create(srf);
-	char name[256];
+	int x = gappx + (itemw + gappx) * sel;
+	Drw *drw = drw_create(bgsrf);
 
 	drw_set_scheme(drw, scheme[SchemeNorm]);
-	drw_set_font(drw, fnt);
 	drw_rect(drw, 0, 0, winw, winh, radius, 1, 0);
 	drw_rect(drw, 0, 0, winw, winh, radius, 0, 1);
+
+	drw_set_scheme(drw, scheme[SchemeSel]);
+	drw_rect(drw, x, gappx, itemw, itemh, itemradius, 1, 0);
+
+	cairo_set_source_surface(drw->cr, fgsrf, 0, 0);
+	cairo_paint(drw->cr);
+
+	drw_destroy(drw);
+}
+
+void
+drawforeground(void)
+{
+	int i, x = gappx;
+	Drw *drw;
+	char name[256];
+	int tx;
+
+	/* foreground is drawn only once, then its contents are copied onto bgsrf */
+	drw = drw_create(fgsrf);
+	drw_set_font(drw, fnt);
+	drw_set_scheme(drw, scheme[SchemeNorm]);
+
 	for (i = 0; i < nclients; i++) {
-		if (i == sel) {
-			drw_set_scheme(drw, scheme[SchemeSel]);
-			drw_rect(drw, x, gappx, itemw, itemh, itemradius, 1, 0);
-		}
 		strcpy(name, clients[i].name);
 		drw_text_clamp(drw, name, iconsize, sizeof(name));
 
-		if(clients[i].icon)
+		if (clients[i].icon)
 			drw_icon(drw, clients[i].icon, x + padding, gappx + padding, iconsize, iconsize);
+
 		tx = (int)round(x + (itemw - drw_text_getwidth(drw->fnt, name)) / 2);
 		drw_text(drw, name, tx, itemh + gappx - padding);
+
+		clients[i].x = x;
 		x += itemw + gappx;
-		if (i == sel)
-			drw_set_scheme(drw, scheme[SchemeNorm]);
 	}
 	drw_destroy(drw);
 }
@@ -212,6 +254,32 @@ grabkeyboard(void)
 	die("sws: cannot grab keyboard");
 }
 
+void
+grabpointer(void)
+{
+	struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000 };
+	int i;
+
+	for (i = 0; i < 1000; i++) {
+		if (XGrabPointer(dpy, root, True, ButtonPressMask, GrabModeAsync,
+					GrabModeAsync, None, None, CurrentTime) == GrabSuccess)
+			return;
+		nanosleep(&ts, NULL);
+	}
+	die("sws: cannot grab pointer");
+}
+
+void
+hover(int x, int y)
+{
+	int idx;
+
+	if((idx = xytoindex(x, y)) < 0 || idx == sel)
+		return;
+	sel = idx;
+	drawbackground();
+}
+
 int
 keymatches(KeySym ks, KeySym *list, size_t n)
 {
@@ -223,38 +291,56 @@ keymatches(KeySym ks, KeySym *list, size_t n)
 }
 
 void
+keypress(XEvent *e)
+{
+	KeySym ks = XLookupKeysym(&e->xkey, 0);
+
+	if (keymatches(ks, keysnext, LENGTH(keysnext))) {
+		sel = sel < nclients - 1 ? sel + 1 : 0;
+		drawbackground();
+	} else if (keymatches(ks, keysprev, LENGTH(keysprev))) {
+		sel = sel > 0 ? sel - 1 : nclients - 1;
+		drawbackground();
+	} else if (keymatches(ks, keysselect, LENGTH(keysselect))) {
+		activate();
+		running = 0;
+	} else if (keymatches(ks, keyscancel, LENGTH(keyscancel))) {
+		running = 0;
+	}
+}
+
+void
 run(void)
 {
 	XEvent ev;
-	KeySym ks;
 
 	grabkeyboard();
-	draw();
+	grabpointer();
+	drawforeground();
+	drawbackground();
 	while (running && !XNextEvent(dpy, &ev)) {
 		switch (ev.type) {
+		case ButtonPress:
+			buttonpress(&ev);
+			break;
+		case EnterNotify:
+			if (ev.xcrossing.window == swswin)
+				hover(ev.xcrossing.x, ev.xcrossing.y);
+			break;
 		case Expose:
 			if (ev.xexpose.count == 0)
-				draw();
+				drawbackground();
 			break;
 		case KeyPress:
-			ks = XLookupKeysym(&ev.xkey, 0);
-
-			if (keymatches(ks, keysnext, LENGTH(keysnext))) {
-				sel = sel < nclients - 1 ? sel + 1 : 0;
-				draw();
-			} else if (keymatches(ks, keysprev, LENGTH(keysprev))) {
-				sel = sel > 0 ? sel - 1 : nclients - 1;
-				draw();
-			} else if (keymatches(ks, keysselect, LENGTH(keysselect))) {
-				//activateclient(&clients[selected]);
-				activate();
-				running = 0;
-			} else if (keymatches(ks, keyscancel, LENGTH(keyscancel))) {
-				running = 0;
-			}
+			keypress(&ev);
+			break;
+		case MotionNotify:
+			if (ev.xmotion.window == swswin)
+				hover(ev.xmotion.x, ev.xmotion.y);
 			break;
 		}
 	}
+	XUngrabPointer(dpy, CurrentTime);
 	XUngrabKeyboard(dpy, CurrentTime);
 }
 
@@ -315,10 +401,9 @@ setup(void)
 			drw_color_create(colors[i][j], scheme[i][j]);
 
 	fnt = drw_font_create(fontname, fontsize);
-	itemw = iconsize + padding * 2;
-	itemh = iconsize + padding * 2 + fnt->h + 2;
 
 	setupclients();
+	setupmonitor();
 	setupwindow();
 }
 
@@ -363,31 +448,80 @@ setupclients()
 }
 
 void
+setupmonitor(){
+	int x, y, di, i, n;
+	unsigned int dui;
+	XRRMonitorInfo *info;
+	Window dummy;
+
+	mw = DisplayWidth(dpy, screen);
+	mh = DisplayHeight(dpy, screen);
+
+	XQueryPointer(dpy, root, &dummy, &dummy, &x, &y, &di, &di, &dui);
+	info = XRRGetMonitors(dpy, root, True, &n);
+
+	if (!info) return;
+
+	for (i = 0; i < n; i++) {
+		if (x >= info[i].x && x < info[i].x + info[i].width &&
+		    y >= info[i].y && y < info[i].y + info[i].height) {
+			mx = info[i].x;
+			my = info[i].y;
+			mw = info[i].width;
+			mh = info[i].height;
+			break;
+		}
+	}
+	XRRFreeMonitors(info);
+}
+
+void
 setupwindow(void)
 {
+	int maxw = (int)mw * 0.9;
 	XSetWindowAttributes wa;
 	XClassHint ch = { "sws", "sws" };
 
-	winw = gappx + (itemw + gappx) * nclients ;
+	for (;;) {
+		itemw = iconsize + padding * 2;
+		winw = gappx + (itemw + gappx) * nclients;
+		if (winw <= maxw)
+			break;
+		iconsize -= 4;
+	}
+
+	itemh = iconsize + padding * 2 + fnt->h + 2;
 	winh = itemh + gappx * 2;
-	winx = (DisplayWidth(dpy, screen) - winw) / 2;
-	winy = (DisplayHeight(dpy, screen) - winh) / 2;
+	winx = mx + (mw - winw) / 2;
+	winy = my + (mh - winh) / 2;
 
 	wa.override_redirect = True;
 	wa.background_pixel = 0x00000000;
 	wa.border_pixel = 0;
 	wa.colormap = cmap;
 	wa.backing_store = WhenMapped; /* cache the titlebar pixels */
-	wa.event_mask = ExposureMask | ButtonPressMask;
+	wa.event_mask = ExposureMask|ButtonPressMask|PointerMotionMask|EnterWindowMask;
 
 	swswin = XCreateWindow(dpy, root, winx, winy,
 				        (unsigned)winw, (unsigned)winh, 0, depth,
 					   InputOutput, visual, CWOverrideRedirect|
 					   CWBackPixel|CWBorderPixel|CWEventMask|CWColormap|CWBackingStore, &wa);
 	XSetClassHint(dpy, swswin, &ch);
-	srf = drw_surf_create(dpy, swswin, visual, winw, winh);
+	bgsrf = drw_surf_create(dpy, swswin, visual, winw, winh);
+	fgsrf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, winw, winh);
 
 	XMapRaised(dpy, swswin);
+}
+
+int
+xytoindex(int x, int y)
+{
+	int i;
+
+	for (i = 0; i < nclients; i++)
+		if (x > clients[i].x && x < clients[i].x + itemw && y > gappx && y < itemh + gappx)
+			return i;
+	return -1;
 }
 
 int main(int argc, char **argv)

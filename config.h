@@ -9,20 +9,17 @@ static int itemradius = 15;
 #define GRAY		"#999999"
 #define WHITE		"#e0e0e0"
 
-static char bgnorm[]		    = "#222222"; /* norm means unfocused window */
-static char bgvis[]	     	    = "#2a2a2a"; /* sel means focused window */
-static char bgsel[]	     	    = "#3a3a3a"; /* sel means focused window */
+static char bgnorm[]	= "#222222"; /* norm means unfocused window */
+static char bgsel[]	     = "#3a3a3a"; /* sel means focused window */
 
-static char fgnorm[]    		    = GRAY;
-static char fgsel[]     		    = WHITE;
+static char foreground[] = WHITE;
 
-static char bordernorm[]		    = "#555555";
-static char bordersel[]		    = "#6a6a6a";
+static char bordernorm[]	= "#555555";
+static char bordersel[]	= "#6a6a6a";
 
 static char *colors[SchemeLast][3] = {
-	[SchemeNorm]	   = { fgnorm, bgnorm, bordernorm },
-	[SchemeVis]	   = { fgsel, bgvis, bordersel  },
-	[SchemeSel]	   = { fgsel, bgsel, bordersel  },
+	[SchemeNorm]	   = { foreground, bgnorm, bordernorm },
+	[SchemeSel]	   = { foreground, bgsel, bordersel  },
 };
 
 static KeySym keysnext[]   = { XK_Tab, XK_Right, XK_l, XK_j, XK_w, XK_d };
